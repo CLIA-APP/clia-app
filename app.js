@@ -8,7 +8,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CONFIG = {
   url: 'https://qojifretsdskzdpnuazy.supabase.co',
   chave: 'sb_publishable_u5pmUEjeIA1rnyQbYkW7KQ_3bLtWgKn',   // chave pública: segura no app
-  versao: '0.9.2',
+  versao: '0.9.3',
 };
 const sb = createClient(CONFIG.url, CONFIG.chave);
 
@@ -219,6 +219,7 @@ async function render() {
   if ((await DB.get('uid')) !== session.user.id) {
     await limparLocal({ tudo: true });
     await DB.set('uid', session.user.id);
+    estado.mfa = null;                               // a verificacao da conta anterior nao vale para esta
   }
   if (!estado.eu) {
     const { data, error } = await sb.rpc('meu_cadastro');
@@ -309,7 +310,7 @@ function telaPendente(app, email, texto) {
   app.innerHTML = `<div class="centro"><div class="login">${marca(true)}
     <h1>Quase lá</h1><p class="sub">${esc(email)}</p><div class="ok">${esc(texto)}</div>
     <p style="margin-top:16px"><button class="btn ghost block" id="sair">Sair</button></p></div></div>`;
-  $('#sair', app).onclick = async () => { await limparLocal({ tudo: true }); await sb.auth.signOut(); estado.eu = null; render(); };
+  $('#sair', app).onclick = async () => { await limparLocal({ tudo: true }); await sb.auth.signOut(); estado.eu = null; estado.mfa = null; render(); };
 }
 
 // ------------------------------------------------- dupla autenticação (MFA)
@@ -384,7 +385,7 @@ async function telaMfaCadastro(app, totp) {
     toast('Dupla autenticação ativada.');
     render();
   };
-  $('#sair', app).onclick = async () => { await sb.auth.signOut(); estado.eu = null; render(); };
+  $('#sair', app).onclick = async () => { await sb.auth.signOut(); estado.eu = null; estado.mfa = null; render(); };
 }
 
 function telaMfaCodigo(app, factorId, reconfirmar) {
@@ -403,7 +404,7 @@ function telaMfaCodigo(app, factorId, reconfirmar) {
     if (erro) return toast(erro, 5000);
     render();
   };
-  $('#sair', app).onclick = async () => { await limparLocal({ tudo: true }); await sb.auth.signOut(); estado.eu = null; render(); };
+  $('#sair', app).onclick = async () => { await limparLocal({ tudo: true }); await sb.auth.signOut(); estado.eu = null; estado.mfa = null; render(); };
 }
 
 // ----------------------------------------------------------------- pacientes
@@ -1584,7 +1585,7 @@ rotas.conta = async (app) => {
     const resta = (await DB.filaTodos()).length;
     if (resta && !confirm(`Há ${resta} registro(s) não sincronizados. Sair mesmo assim? Eles ficam guardados neste aparelho até a próxima entrada.`)) return;
     if (!resta) await limparLocal({ tudo: true });
-    await sb.auth.signOut(); estado.eu = null; ir('#/'); render();
+    await sb.auth.signOut(); estado.eu = null; estado.mfa = null; ir('#/'); render();
   };
 };
 
