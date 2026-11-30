@@ -8,7 +8,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CONFIG = {
   url: 'https://qojifretsdskzdpnuazy.supabase.co',
   chave: 'sb_publishable_u5pmUEjeIA1rnyQbYkW7KQ_3bLtWgKn',   // chave pública: segura no app
-  versao: '0.9.1',
+  versao: '0.9.2',
 };
 const sb = createClient(CONFIG.url, CONFIG.chave);
 
@@ -364,12 +364,19 @@ async function telaMfaCadastro(app, totp) {
       <li>Digite aqui os 6 dígitos que o aplicativo mostrar.</li>
     </ol>
     <div style="text-align:center;margin:12px 0"><img id="qr" alt="Código QR" style="width:200px;height:200px"></div>
-    <p class="muted" style="font-size:12.5px;text-align:center">Sem câmera? Digite esta chave no aplicativo:<br><code style="font-size:12px;word-break:break-all">${esc(data.totp.secret)}</code></p>
+    <p class="muted" style="font-size:12.5px;text-align:center">Sem câmera, ou o código acima não apareceu? No autenticador escolha <b>inserir chave manualmente</b>, deixe em "baseado em tempo" e digite:<br><code style="font-size:13px;letter-spacing:.06em;word-break:break-all">${esc(data.totp.secret)}</code></p>
     <form class="form" id="fm"><div><label>Código de 6 dígitos</label>
       <input name="c" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></div>
       <div class="acoes"><button class="btn block">Ativar</button></div></form>
     <p style="margin-top:14px"><button class="btn ghost block" id="sair">Sair</button></p></div></div>`;
-  $('#qr', app).src = data.totp.qr_code;
+  // O QR vem como data URI com SVG cru dentro, que nem todo navegador aceita.
+  // Converte para blob; se ainda assim falhar, some com a imagem e sobra a chave.
+  const qr = $('#qr', app);
+  qr.onerror = () => qr.remove();
+  try {
+    const svg = data.totp.qr_code.replace(/^data:image\/svg\+xml[^,]*,/, '');
+    qr.src = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  } catch (e) { qr.remove(); }
   $('#fm', app).onsubmit = async (ev) => {
     ev.preventDefault();
     const erro = await verificar(data.id, new FormData(ev.target).get('c').trim());
