@@ -8,7 +8,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CONFIG = {
   url: 'https://qojifretsdskzdpnuazy.supabase.co',
   chave: 'sb_publishable_u5pmUEjeIA1rnyQbYkW7KQ_3bLtWgKn',   // chave pública: segura no app
-  versao: '0.9.5',
+  versao: '0.9.6',
 };
 const sb = createClient(CONFIG.url, CONFIG.chave);
 
@@ -603,6 +603,62 @@ const bateuMeta = (o, v) => (o.medida_meta === null || o.medida_meta === undefin
 
 const FASE_CURTA = { LINHA_BASE: 'LB', INTERVENCAO: 'INT', MANUTENCAO: 'MAN', GENERALIZACAO: 'GEN', ADQUIRIDO: 'ADQ' };
 const FASES = { LINHA_BASE: ['Linha de base', 'i'], INTERVENCAO: ['Intervenção', 'b'], MANUTENCAO: ['Manutenção', 'w'], GENERALIZACAO: ['Generalização', 'w'], ADQUIRIDO: ['Adquirido', ''] };
+
+// Texto da sessão pronto para colar na evolução do Métodos.
+// O app não escreve no Métodos: quem assina a evolução é o profissional.
+function textoSessao(pk, ses, dec) {
+  const hora = (iso) => { try { return new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
+  const espNome = estado.especialidades.find(e => e.id === pk.especialidade_id)?.nome || '';
+  const L = [];
+  L.push(`Sessão de ${fmtData(ses.data_sessao)}${ses.inicio ? ' · ' + hora(ses.inicio) + (ses.fim ? ' às ' + hora(ses.fim) : '') : ''}${espNome ? ' · ' + espNome : ''}`);
+  if (ses.falta) {
+    L.push('Paciente faltou.');
+    if (ses.observacoes) L.push('Observações: ' + ses.observacoes);
+    return L.join('\n');
+  }
+  L.push('');
+  for (const o of pk.objetivos) {
+    const alvos = alvosDeHoje(o, pk.agenda);
+    const tipo = estado.tipos.find(t => t.id === o.tipo_registro_id);
+    const linhas = [];
+    for (const a of alvos) {
+      const ts = pk.tentativas.filter(t => t.alvo_id === a.id);
+      const ms = pk.medidas.filter(m => m.alvo_id === a.id);
+      if (!ts.length && !ms.length) continue;
+      if (ms.length) {
+        const v = ms[ms.length - 1].valor;
+        const meta = txtMeta(o, tipo?.chave);
+        const bateu = bateuMeta(o, v);
+        linhas.push(`   - ${a.nome}: ${txtMedida(tipo?.chave, v, o.medida_unidade)}${meta ? ` (meta: ${meta}${bateu === null ? '' : bateu ? ' — atingiu' : ' — não atingiu'})` : ''}`);
+      } else {
+        const ind = ts.filter(t => t.independente).length;
+        const err = ts.filter(t => t.erro).length;
+        const ajudas = ts.filter(t => !t.independente && !t.erro).map(t => t.sigla_ajuda).filter(Boolean);
+        const cont = {};
+        for (const s of ajudas) cont[s] = (cont[s] || 0) + 1;
+        const ajTxt = Object.entries(cont).map(([s, n]) => `${s} ${n}x`).join(', ');
+        linhas.push(`   - ${a.nome}: ${ts.length} tentativa(s), ${ind} independente(s) (${Math.round(ind / ts.length * 100)}%)${err ? `, ${err} erro(s)` : ''}${ajTxt ? `, ajuda: ${ajTxt}` : ''}`);
+      }
+    }
+    if (linhas.length) {
+      L.push(`${o.nome} — ${FASES[o.fase]?.[0] || o.fase}`);
+      L.push(...linhas);
+    }
+  }
+  if ((dec || []).length) {
+    L.push('');
+    L.push('Decisões do critério de aprendizagem:');
+    for (const e of dec) L.push(`   - ${e.alvo?.nome || ''}: ${FASES[e.fase_anterior]?.[0] || e.fase_anterior} para ${FASES[e.fase_nova]?.[0] || e.fase_nova} — ${e.motivo}`);
+  }
+  if (ses.fatores_externos) { L.push(''); L.push('Fatores externos: ' + ses.fatores_externos); }
+  if (ses.observacoes) { L.push(''); L.push('Observações: ' + ses.observacoes); }
+  return L.join('\n');
+}
+
+function copiar(txt, ok = 'Texto copiado.') {
+  if (!navigator.clipboard) return toast('Não consegui copiar aqui; selecione o texto na tela.', 5000);
+  navigator.clipboard.writeText(txt).then(() => toast(ok), () => toast('Não consegui copiar; selecione o texto na tela.', 5000));
+}
 function cardObjetivo(o) {
   const alvos = (o.alvo || []).filter(a => a.ativo).sort((a, b) => a.ordem - b.ordem);
   const tipo = estado.tipos.find(t => t.id === o.tipo_registro_id);
@@ -1028,10 +1084,30 @@ rotas.sessao = async (app, id) => {
       }
       fecharModal();
       const voltar = () => ir('#/paciente/' + ses.paciente_id + '/sub-' + (pk.especialidade_id || ''));
-      if (r.pendente || falta) { toast(r.pendente ? 'Sessão guardada; sincroniza quando a internet voltar.' : 'Falta registrada.'); return voltar(); }
+      // texto pronto para a evolução do Métodos — quem assina lá é o profissional
+      const blocoEvo = (dec2) => `<div class="card" style="margin:10px 0;background:var(--bg)">
+          <b style="font-size:12px;color:var(--ink3)">EVOLUÇÃO PARA O MÉTODOS</b>
+          <pre id="txtevo" style="white-space:pre-wrap;font:inherit;font-size:12.5px;line-height:1.5;margin:6px 0 0;max-height:30vh;overflow:auto">${esc(textoSessao(pk, ses, dec2))}</pre>
+          <div class="acoes" style="margin-top:8px"><button type="button" class="btn ghost sm" id="copiarsessao">Copiar evolução</button></div></div>`;
+      const ligarCopia = (dec2) => { const b = $('#copiarsessao'); if (b) b.onclick = () => copiar(textoSessao(pk, ses, dec2), 'Evolução copiada. Cole no Métodos.'); };
+      if (r.pendente || falta) {
+        modal(`<h3>${falta ? 'Falta registrada' : 'Sessão guardada'}</h3>
+          ${r.pendente ? '<p class="muted" style="margin:0;font-size:13px">Sem internet agora — sincroniza sozinho quando voltar.</p>' : ''}
+          ${blocoEvo([])}<div class="acoes"><button class="btn" id="okfim">Entendi</button></div>`);
+        ligarCopia([]);
+        $('#okfim').onclick = () => { fecharModal(); voltar(); };
+        return;
+      }
       // o motor de fases rodou no servidor ao finalizar: mostra o que decidiu
       const { data: dec } = await sb.from('alvo_evolucao').select('resultado,fase_anterior,fase_nova,motivo,alvo(nome)').eq('sessao_id', id).order('calculado_em');
-      if (!dec || !dec.length) { toast('Sessão finalizada. Nenhuma mudança de fase.'); return voltar(); }
+      if (!dec || !dec.length) {
+        modal(`<h3>Sessão finalizada</h3>
+          <p class="muted" style="margin:0;font-size:13px">Nenhuma mudança de fase desta vez.</p>
+          ${blocoEvo([])}<div class="acoes"><button class="btn" id="okfim">Entendi</button></div>`);
+        ligarCopia([]);
+        $('#okfim').onclick = () => { fecharModal(); voltar(); };
+        return;
+      }
       // objetivos que ficaram inteiros adquiridos: dá para já pegar os próximos
       const { data: prontos } = await sb.from('objetivo').select('id,nome').eq('fase', 'ADQUIRIDO')
         .in('id', [...new Set(pk.objetivos.map(o => o.id))]);
@@ -1039,6 +1115,7 @@ rotas.sessao = async (app, id) => {
         ${dec.map(e => `<div class="evol ${e.resultado === 'REGREDIU' ? 'ruim' : ''}" style="margin-bottom:6px"><b>${esc(e.alvo?.nome || '')} · ${FASES[e.fase_anterior]?.[0] || e.fase_anterior} → ${FASES[e.fase_nova]?.[0] || e.fase_nova}</b> ${esc(e.motivo)}</div>`).join('')}
         ${(prontos || []).length ? `<p class="muted" style="font-size:12.5px;margin:10px 0 6px">Objetivo concluído — quer ver o que vem depois?</p>${prontos.map(o => `<button class="btn ghost block" data-prox2="${o.id}" data-nome="${esc(o.nome)}" style="margin-bottom:6px;text-align:left">Próximos de "${esc(o.nome)}"</button>`).join('')}` : ''}
         <div class="acoes"><button class="btn" id="okdec">Entendi</button></div>`);
+      ligarCopia(dec);
       document.querySelectorAll('[data-prox2]').forEach(b => b.onclick = () => { fecharModal(); verProximos(b.dataset.prox2, b.dataset.nome, ses.paciente_id); });
       $('#okdec').onclick = () => { fecharModal(); voltar(); };
     };
