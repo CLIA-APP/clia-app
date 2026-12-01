@@ -8,7 +8,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CONFIG = {
   url: 'https://qojifretsdskzdpnuazy.supabase.co',
   chave: 'sb_publishable_u5pmUEjeIA1rnyQbYkW7KQ_3bLtWgKn',   // chave pública: segura no app
-  versao: '0.9.3',
+  versao: '0.9.4',
 };
 const sb = createClient(CONFIG.url, CONFIG.chave);
 
@@ -1041,17 +1041,26 @@ rotas.sessao = async (app, id) => {
   desenhar();
 };
 function rotGrau(g) { return { MAIS_INTRUSIVA: 'ajuda total', PARCIAL_INTRUSIVA: 'ajuda parcial', MENOS_INTRUSIVA: 'ajuda leve', INDEPENDENTE: 'independente', ERRO: 'erro', OMISSAO: 'omissão' }[g] || ''; }
+// o banco nao cria objetivo de programa sem especialidade; se sumir algum, o terapeuta precisa saber
+function msgCriados(n, pedidos) {
+  const fora = pedidos - n;
+  return fora > 0
+    ? `${n} de ${pedidos} objetivo(s) adicionado(s). ${fora} ficaram de fora por estarem sem especialidade no catálogo — avise a direção clínica.`
+    : `${n} objetivo(s) adicionado(s) nas subpastas.`;
+}
 
 // ----------------------------------------------------------------- avaliação
 async function novaAvaliacao(p) {
+  modal(`<h3>Nova avaliação — ${esc(p.nome)}</h3><div class="spinner"></div>`);
   const { data: prots } = await sb.from('protocolo').select('id,nome,tipo').eq('ativo', true).order('nome');
-  modal(`<h3>Nova avaliação — ${esc(p.nome)}</h3>
+  const cx = $('#modal .box'); if (!cx) return;
+  cx.innerHTML = `<h3>Nova avaliação — ${esc(p.nome)}</h3>
     <p class="muted" style="margin:0 0 10px;font-size:13px">Aplique o protocolo no formulário original e registre aqui o resultado de cada item. Ao finalizar, o app mostra os objetivos sugeridos.</p>
     <form class="form" id="fa">
       <div><label>Protocolo</label><select name="protocolo_id" required>${(prots || []).map(x => `<option value="${x.id}">${esc(x.nome)}${x.tipo === 'REDUCAO' ? ' (comportamento-problema)' : ''}</option>`).join('')}</select></div>
       <div><label>Data da aplicação</label>${campoData('data_avaliacao', hoje())}</div>
       <div><label>Observações</label><input name="observacoes"></div>
-      <div class="acoes"><button type="button" class="btn ghost" data-fechar>Cancelar</button><button class="btn">Começar</button></div></form>`);
+      <div class="acoes"><button type="button" class="btn ghost" data-fechar>Cancelar</button><button class="btn">Começar</button></div></form>`;
   $('#fa').onsubmit = async (ev) => {
     ev.preventDefault(); const f = Object.fromEntries(new FormData(ev.target));
     const d = lerDatas(ev.target);
@@ -1085,13 +1094,20 @@ rotas.avaliacao = async (app, id) => {
   const resp = (itemId) => pk.resp.find(r => r.item_id === itemId);
   const escalaDe = (it) => pont.filter(x => x.grupo === (it.grupo_pontuacao || 0)).sort((a, b) => a.ordem - b.ordem);
   const nome = (lista, id2) => lista.find(x => x.id === id2)?.nome || '';
+  const posDe = (lista, id2) => { const i = lista.findIndex(x => x.id === id2); return i < 0 ? 9999 : i; };
   const grupos = [];
   for (const it of itens) {
     const chave = (it.nivel_id || '') + '|' + (it.habilidade_id || '');
     let g = grupos.find(x => x.chave === chave);
-    if (!g) { g = { chave, nivel: nome(niveis, it.nivel_id), hab: nome(habs, it.habilidade_id), itens: [] }; grupos.push(g); }
+    if (!g) {
+      g = { chave, nivel: nome(niveis, it.nivel_id), hab: nome(habs, it.habilidade_id),
+            ordHab: posDe(habs, it.habilidade_id), ordNivel: posDe(niveis, it.nivel_id), itens: [] };
+      grupos.push(g);
+    }
     g.itens.push(it);
   }
+  // area primeiro, faixa/nivel depois - e a ordem em que o protocolo e aplicado
+  grupos.sort((a, b) => (a.ordHab - b.ordHab) || (a.ordNivel - b.ordNivel));
   let abertos = new Set();
 
   const desenhar = () => {
@@ -1188,7 +1204,7 @@ async function verProximos(objetivoId, nomeObjetivo, pacienteId) {
       const { data: n, error: e2 } = await sb.rpc('criar_objetivos_das_propostas',
         { p_paciente: pacienteId, p_avaliacao: null, p_programas: [...escolhidos] });
       if (e2) return toast(e2.message, 6000);
-      fecharModal(); toast(`${n} objetivo(s) adicionado(s).`); render();
+      fecharModal(); toast(msgCriados(n, escolhidos.size), n < escolhidos.size ? 8000 : 3000); render();
     };
   };
   desenhar();
@@ -1228,14 +1244,14 @@ async function verPropostas(av, avaliacaoId) {
       ${porEsp.map(g => `<div class="card" style="margin-bottom:12px"><div class="phead" style="margin-bottom:8px"><h3>${esc(g.nome)}</h3><span class="tag">${g.itens.filter(p => escolhidos.has(p.programa_id)).length} de ${g.itens.length}</span></div>
         <div class="lista">${g.itens.map(p => `<div class="it prop ${escolhidos.has(p.programa_id) ? 'on' : ''}" data-pg="${p.programa_id}" style="cursor:pointer">
           <div><b>${escolhidos.has(p.programa_id) ? '☑' : '☐'} ${esc(p.programa_nome)}</b>
-          <small>${p.origem === 'ITEM' ? 'ligado ao item' : 'por área (confira)'} · ${esc(p.habilidade || p.nivel || '')} · ${esc((p.item_texto || '').slice(0, 90))}${p.resposta_pct > 0 ? ` · pontuou ${p.resposta_pct}%` : ' · não pontuou'}</small></div></div>`).join('')}</div></div>`).join('')}`;
+          <small>${p.origem === 'ITEM' ? 'ligado ao item' : 'por área (confira)'} · ${esc(p.habilidade || p.nivel || '')} · ${esc((p.item_texto || '').slice(0, 90))}${p.resposta_pct > 0 ? ` · pontuou ${p.resposta_pct}%` : ' · pontuou 0%'}</small></div></div>`).join('')}</div></div>`).join('')}`;
     app.querySelectorAll('.prop').forEach(b => b.onclick = () => { const k = b.dataset.pg; escolhidos.has(k) ? escolhidos.delete(k) : escolhidos.add(k); desenhar(); });
     $('#aplicar', app).onclick = async () => {
       if (!escolhidos.size) return toast('Marque pelo menos um objetivo.');
       const { data: n, error: e2 } = await sb.rpc('criar_objetivos_das_propostas',
         { p_paciente: av.paciente_id, p_avaliacao: avaliacaoId, p_programas: [...escolhidos] });
       if (e2) return toast(e2.message, 6000);
-      toast(`${n} objetivo(s) adicionado(s) nas subpastas.`, 4000);
+      toast(msgCriados(n, escolhidos.size), n < escolhidos.size ? 8000 : 4000);
       ir('#/paciente/' + av.paciente_id + '/avaliacoes');
     };
   };
