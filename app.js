@@ -8,7 +8,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CONFIG = {
   url: 'https://qojifretsdskzdpnuazy.supabase.co',
   chave: 'sb_publishable_u5pmUEjeIA1rnyQbYkW7KQ_3bLtWgKn',   // chave pública: segura no app
-  versao: '0.9.4',
+  versao: '0.9.5',
 };
 const sb = createClient(CONFIG.url, CONFIG.chave);
 
@@ -502,7 +502,11 @@ rotas.paciente = async (app, id, aba = 'ficha') => {
         <dt>Observações</dt><dd>${esc(p.observacoes || '—')}</dd>
       </dl></div>
       <div class="card" style="margin-top:14px"><div class="phead" style="margin-bottom:12px"><h3>Responsáveis</h3>${possoCadastrar() ? '<button class="btn ghost sm" id="novoresp">+ Responsável</button>' : ''}</div>
-      ${responsaveis.length ? '<dl class="dl">' + responsaveis.map(r => `<dt>${esc(r.parentesco || 'Responsável')}</dt><dd>${esc(r.nome)}${r.telefone ? ' · ' + esc(r.telefone) : ''}${r.email ? ' · ' + esc(r.email) : ''}</dd>`).join('') + '</dl>' : '<p class="muted">Nenhum responsável cadastrado.</p>'}</div>`;
+      ${responsaveis.length ? '<dl class="dl">' + responsaveis.map(r => `<dt>${esc(r.parentesco || 'Responsável')}</dt><dd>${esc(r.nome)}${r.telefone ? ' · ' + esc(r.telefone) : ''}${r.email ? ' · ' + esc(r.email) : ''}</dd>`).join('') + '</dl>' : '<p class="muted">Nenhum responsável cadastrado.</p>'}</div>
+      ${souDirecao() ? `<div class="card" style="margin-top:14px;border-color:#e3c3c3">
+        <h3 style="margin:0 0 6px">Excluir paciente</h3>
+        <p class="muted" style="font-size:12.5px;margin:0 0 10px">Apaga a pasta inteira — ficha, responsáveis, avaliações, objetivos e sessões. Não dá para desfazer. Lembre que os registros de treino alimentam o prontuário e têm guarda de 20 anos: use só para cadastro feito por engano, duplicidade ou paciente que nunca foi atendido.</p>
+        <button class="btn ghost sm" id="excluirpac">Excluir paciente…</button></div>` : ''}`;
   } else if (aba === 'equipe') {
     corpo = `<div class="card"><div class="phead" style="margin-bottom:12px"><h3>Equipe do paciente</h3>${['direcao','supervisor'].includes(estado.eu.perfil) ? '<button class="btn ghost sm" id="addeq">+ Profissional</button>' : ''}</div>
       ${equipe.length ? '<div class="lista">' + equipe.map(e => `<div class="it"><div><b>${esc(e.profissional?.nome || e.profissional_id)}</b><small>${esc(esp(e.especialidade_id || e.profissional?.especialidade_id)?.nome || '')}</small></div>
@@ -552,6 +556,7 @@ rotas.paciente = async (app, id, aba = 'ficha') => {
   }
   const ed = $('#editar', app); if (ed) ed.onclick = () => formPaciente(p);
   const nr = $('#novoresp', app); if (nr) nr.onclick = () => formResponsavel(p.id);
+  const ex = $('#excluirpac', app); if (ex) ex.onclick = () => formExcluirPaciente(p);
   const ae = $('#addeq', app); if (ae) ae.onclick = () => formEquipe(p);
   app.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
     if (!confirm('Remover da equipe?')) return;
@@ -1047,6 +1052,29 @@ function msgCriados(n, pedidos) {
   return fora > 0
     ? `${n} de ${pedidos} objetivo(s) adicionado(s). ${fora} ficaram de fora por estarem sem especialidade no catálogo — avise a direção clínica.`
     : `${n} objetivo(s) adicionado(s) nas subpastas.`;
+}
+
+// exclusao definitiva: so direcao, exige motivo e o nome digitado por extenso
+function formExcluirPaciente(p) {
+  modal(`<h3>Excluir ${esc(p.nome)}</h3>
+    <p class="muted" style="margin:0 0 10px;font-size:13px">Vai apagar a ficha, os responsáveis, as avaliações, os objetivos e todas as sessões deste paciente. <b>Não dá para desfazer.</b> Fica registrado quem excluiu, quando e por quê.</p>
+    <form class="form" id="fex">
+      <div><label>Motivo da exclusão</label><input name="motivo" required placeholder="ex.: cadastro em duplicidade"></div>
+      <div><label>Digite o nome do paciente para confirmar</label><input name="confere" required autocomplete="off" placeholder="${esc(p.nome)}"></div>
+      <div class="acoes"><button type="button" class="btn ghost" data-fechar>Cancelar</button><button class="btn">Excluir definitivamente</button></div></form>`);
+  $('#fex').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = Object.fromEntries(new FormData(ev.target));
+    if ((f.confere || '').trim().toLowerCase() !== p.nome.trim().toLowerCase())
+      return toast('O nome não confere. Digite exatamente como está na ficha.', 5000);
+    if (!online()) return toast('Para excluir é preciso estar com internet.', 5000);
+    const { data: n, error } = await sb.rpc('excluir_paciente', { p_paciente: p.id, p_motivo: f.motivo });
+    if (error) return toast(traduzirErro(error.message), 7000);
+    await DB.del('pasta:' + p.id);
+    fecharModal();
+    toast(`${esc(p.nome)} foi excluído. ${n} registro(s) apagado(s).`, 6000);
+    ir('#/pacientes');
+  };
 }
 
 // ----------------------------------------------------------------- avaliação
