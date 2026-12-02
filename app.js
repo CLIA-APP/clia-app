@@ -8,7 +8,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CONFIG = {
   url: 'https://qojifretsdskzdpnuazy.supabase.co',
   chave: 'sb_publishable_u5pmUEjeIA1rnyQbYkW7KQ_3bLtWgKn',   // chave pública: segura no app
-  versao: '0.9.6',
+  versao: '0.9.7',
 };
 const sb = createClient(CONFIG.url, CONFIG.chave);
 
@@ -185,8 +185,14 @@ setInterval(() => limparLocal(), 10 * 60000);
 // ----------------------------------------------------------------- estado
 const estado = { eu: null, mfa: null, especialidades: [], unidades: [], tipos: [], perfis: [], regras: {}, niveisPadrao: [] };
 const souDirecao = () => estado.eu?.perfil === 'direcao';
-const possoCadastrar = () => ['direcao', 'supervisor', 'recepcao'].includes(estado.eu?.perfil);
+const possoCadastrar = () => ['direcao', 'supervisor'].includes(estado.eu?.perfil);
+const souOrientador = () => estado.eu?.perfil === 'supervisor';
 const possoConfigurar = () => ['direcao', 'supervisor', 'terapeuta'].includes(estado.eu?.perfil);
+// terapeuta só cria e edita objetivo da própria especialidade (decisão da direção, 01/12/2026)
+const possoConfigurarEsp = (especialidade_id) =>
+  estado.eu?.perfil === 'terapeuta'
+    ? (especialidade_id || null) === (estado.eu?.especialidade_id || null)
+    : possoConfigurar();
 
 async function carregarBase() {
   const base = await ler('base', async () => {
@@ -255,7 +261,8 @@ function shell(conteudo, ativo) {
         ${item('pacientes', 'Pacientes', ativo === 'pacientes')}
         ${item('catalogo', 'Catálogo de programas', ativo === 'catalogo')}
         ${podeVerPainel() ? '<div class="sep">Direção</div>' + item('direcao', 'Painel', ativo === 'direcao') : ''}
-        ${souDirecao() ? item('equipe', 'Profissionais e convites', ativo === 'equipe') : ''}
+        ${souDirecao() ? item('equipe', 'Profissionais e convites', ativo === 'equipe')
+          : souOrientador() ? item('equipe', 'Substituições', ativo === 'equipe') : ''}
         <div class="sep">Conta</div>
         ${item('conta', eu.nome.split(' ')[0] + ' · ' + eu.perfil_nome, ativo === 'conta')}
       </nav>
@@ -418,11 +425,38 @@ rotas.pacientes = async (app) => {
   $('.main', app).innerHTML = `
     <div class="phead"><div><h1>Pacientes</h1><p>${pacs.length} ativo(s) que você pode ver.</p></div>
       ${possoCadastrar() ? '<button class="btn" id="novo">+ Novo paciente</button>' : ''}</div>
+    ${souOrientador() ? `<div class="card" style="margin-bottom:12px">
+      <p class="muted" style="margin:0 0 8px;font-size:12.5px">Você vê os pacientes da sua equipe. Para cobrir uma falta ou uma urgência, abra uma cobertura: vale por algumas horas e fica registrada.</p>
+      <button class="btn ghost sm" id="cobrir">Ver toda a unidade…</button></div>` : ''}
     <div class="busca"><input id="busca" placeholder="Buscar pelo nome…" autocomplete="off"></div>
     <div class="lista" id="lista">${lista()}</div>`;
   $('#busca', app).oninput = (e) => $('#lista', app).innerHTML = lista(e.target.value);
   const novo = $('#novo', app); if (novo) novo.onclick = () => formPaciente();
+  const cob = $('#cobrir', app); if (cob) cob.onclick = formCobertura;
 };
+
+// cobertura: o orientador abre o acesso à unidade por algumas horas, com motivo e registro
+function formCobertura() {
+  modal(`<h3>Ver toda a unidade</h3>
+    <p class="muted" style="margin:0 0 10px;font-size:13px">Libera os pacientes da sua unidade por um tempo curto. Fica registrado quem abriu, quando e por quê — é o que permite usar isso sem abrir o acesso para sempre.</p>
+    <form class="form" id="fcob">
+      <div><label>Motivo</label><input name="motivo" required placeholder="ex.: cobertura da Beltrana hoje"></div>
+      <div><label>Por quanto tempo</label><select name="horas">
+        <option value="2">2 horas</option><option value="4">4 horas</option>
+        <option value="8" selected>8 horas (o dia)</option><option value="24">24 horas</option></select></div>
+      <div class="acoes"><button type="button" class="btn ghost" data-fechar>Cancelar</button><button class="btn">Abrir cobertura</button></div></form>`);
+  $('#fcob').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = Object.fromEntries(new FormData(ev.target));
+    if (!online()) return toast('Para abrir cobertura é preciso estar com internet.', 5000);
+    const { data, error } = await sb.rpc('abrir_cobertura', { p_motivo: f.motivo, p_horas: +f.horas });
+    if (error) return toast(traduzirErro(error.message), 7000);
+    await DB.del('pacientes');
+    fecharModal();
+    toast('Cobertura aberta até ' + new Date(data).toLocaleString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + '.', 6000);
+    render();
+  };
+}
 
 function formPaciente(p = null) {
   const eu = estado.eu;
@@ -524,13 +558,15 @@ rotas.paciente = async (app, id, aba = 'ficha') => {
     const sub = subpastas.find(s => s.especialidade_id === eid);
     const objs = (sub?.objetivo || []).filter(o => o.ativo);
     const porFase = (f) => objs.filter(o => o.fase === f);
-    const bloco = (titulo, lista) => lista.length ? `<h4 style="margin:14px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink3)">${titulo} <span class="tag">${lista.length}</span></h4>${lista.map(cardObjetivo).join('')}` : '';
+    const podeConf = possoConfigurarEsp(sub?.especialidade_id);
+    const bloco = (titulo, lista) => lista.length ? `<h4 style="margin:14px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink3)">${titulo} <span class="tag">${lista.length}</span></h4>${lista.map(o => cardObjetivo(o, podeConf)).join('')}` : '';
     const emAndamento = (pasta.sessoes || []).find(x => x.subpasta_id === sub?.id && x.situacao === 'INICIADA' && x.profissional_id === estado.eu.id);
     const treinaveis = objs.length;
     corpo = `<div class="phead" style="margin-bottom:10px"><div><h3>${esc(e.nome)}</h3><p class="muted">${objs.length} objetivo(s) ativo(s)</p></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
       ${estado.eu.perfil !== 'recepcao' && treinaveis ? (emAndamento ? `<button class="btn" id="sessao" data-id="${emAndamento.id}">▶ Continuar sessão de ${fmtData(emAndamento.data_sessao)}</button>` : '<button class="btn" id="sessao">▶ Iniciar sessão</button>') : ''}
-      ${possoConfigurar() ? '<button class="btn ghost" id="addobj">+ Objetivo do catálogo</button>' : ''}</div></div>
+      ${podeConf ? '<button class="btn ghost" id="addobj">+ Objetivo do catálogo</button>' : ''}</div></div>
+      ${!podeConf && possoConfigurar() ? '<p class="muted" style="margin:0 0 10px;font-size:12.5px">Você pode aplicar e registrar aqui, mas criar e editar objetivo é da especialidade desta subpasta.</p>' : ''}
       ${listaSessoes((pasta.sessoes || []).filter(x => x.subpasta_id === sub?.id))}
       ${objs.length ? bloco('Linha de base', porFase('LINHA_BASE')) + bloco('Intervenção', porFase('INTERVENCAO')) + bloco('Manutenção', porFase('MANUTENCAO')) + bloco('Generalização', porFase('GENERALIZACAO')) + bloco('Adquiridos', porFase('ADQUIRIDO')) : '<p class="muted">Nenhum objetivo nesta subpasta. Use "+ Objetivo do catálogo" ou aplique uma avaliação (em breve).</p>'}`;
   }
@@ -659,7 +695,7 @@ function copiar(txt, ok = 'Texto copiado.') {
   if (!navigator.clipboard) return toast('Não consegui copiar aqui; selecione o texto na tela.', 5000);
   navigator.clipboard.writeText(txt).then(() => toast(ok), () => toast('Não consegui copiar; selecione o texto na tela.', 5000));
 }
-function cardObjetivo(o) {
+function cardObjetivo(o, podeConf = possoConfigurar()) {
   const alvos = (o.alvo || []).filter(a => a.ativo).sort((a, b) => a.ordem - b.ordem);
   const tipo = estado.tipos.find(t => t.id === o.tipo_registro_id);
   const medida = ehMedida(o), meta = medida ? txtMeta(o, tipo.chave) : null;
@@ -669,7 +705,7 @@ function cardObjetivo(o) {
   const ultima = hist[0];
   return `<div class="obj"><div class="cab"><div><h5>${esc(o.nome)}</h5>
       <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap"><span class="tag ${FASES[o.fase][1]}">${FASES[o.fase][0]}</span>${tipo ? `<span class="tag">${esc(tipo.chave === 'FREQ' ? 'frequência' : tipo.chave === 'DUR' ? 'duração' : tipo.chave)}</span>` : ''}${medida ? `<span class="tag ${meta ? '' : 'w'}">${meta ? 'meta: ' + esc(meta) : 'sem meta definida'}</span>` : `<span class="tag">${o.alvos_por_sessao} alvo(s)/sessão · ${o.tentativas_alvo} tent.</span>`}</div></div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn ghost sm" data-evo="${o.id}" data-nome="${esc(o.nome)}">Evolução</button>${o.fase === 'ADQUIRIDO' && possoConfigurar() ? `<button class="btn sm" data-prox="${o.id}" data-nome="${esc(o.nome)}">Próximos objetivos</button>` : ''}${medida && possoConfigurar() ? `<button class="btn ghost sm" data-meta="${o.id}" data-tipo="${tipo.chave}" data-dir="${o.medida_direcao || ''}" data-val="${o.medida_meta ?? ''}" data-un="${esc(o.medida_unidade || '')}" data-nome="${esc(o.nome)}">${meta ? 'Mudar meta' : 'Definir meta'}</button>` : ''}${possoConfigurar() ? `<button class="btn ghost sm" data-fase-menu="${o.id}">Mudar fase</button>` : ''}</div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn ghost sm" data-evo="${o.id}" data-nome="${esc(o.nome)}">Evolução</button>${o.fase === 'ADQUIRIDO' && podeConf ? `<button class="btn sm" data-prox="${o.id}" data-nome="${esc(o.nome)}">Próximos objetivos</button>` : ''}${medida && podeConf ? `<button class="btn ghost sm" data-meta="${o.id}" data-tipo="${tipo.chave}" data-dir="${o.medida_direcao || ''}" data-val="${o.medida_meta ?? ''}" data-un="${esc(o.medida_unidade || '')}" data-nome="${esc(o.nome)}">${meta ? 'Mudar meta' : 'Definir meta'}</button>` : ''}${podeConf ? `<button class="btn ghost sm" data-fase-menu="${o.id}">Mudar fase</button>` : ''}</div></div>
     ${alvos.length ? `<div class="alvos">${alvos.map(a => `<span class="tag ${FASES[a.fase][1]}" title="${FASES[a.fase][0]}${a.fase === 'MANUTENCAO' ? proxManut(a) : ''}">${esc(a.nome)}${a.fase === 'MANUTENCAO' ? proxManut(a) : ''}</span>`).join('')}</div>` : ''}
     ${ultima ? `<div class="evol ${ultima.resultado === 'REGREDIU' ? 'ruim' : ''}"><b>${fmtData(ultima.calculado_em.slice(0, 10))} · ${esc(ultima.alvo)}</b> ${esc(ultima.motivo)}</div>` : ''}
     <details><summary>Ver procedimento${hist.length ? ' e histórico' : ''}</summary>${campo('Objetivo', o.objetivo)}${campo('Instrução (Sd)', o.instrucao_sd)}${campo('Procedimento de ensino', o.procedimento_ensino)}${campo('Passo da dica', o.passo_dica)}${campo('Correção', o.procedimento_correcao)}${campo('Critério', o.criterio_aprendizado)}${campo('Materiais', o.materiais)}
@@ -1520,25 +1556,64 @@ rotas.catalogo = async (app) => {
 
 // ----------------------------------------------------------------- direção: profissionais e convites
 rotas.equipe = async (app) => {
-  if (!souDirecao()) return rotas.pacientes(app);
+  if (!souDirecao() && !souOrientador()) return rotas.pacientes(app);
   app.innerHTML = shell('<div class="spinner"></div>', 'equipe');
-  const [{ data: profs }, { data: conv }] = await Promise.all([
+  const [{ data: profs }, { data: conv }, { data: subs }] = await Promise.all([
     sb.from('profissional').select('id,nome,email,ativo,unidade_id,especialidade_id,perfil(chave,nome)').order('nome'),
-    sb.from('profissional_convite').select('*').is('usado_em', null).order('criado_em'),
+    souDirecao() ? sb.from('profissional_convite').select('*').is('usado_em', null).order('criado_em') : Promise.resolve({ data: [] }),
+    sb.from('substituicao').select('id,inicio,fim,motivo,cancelado,substituto:substituto_id(nome),titular:titular_id(nome)')
+      .eq('cancelado', false).gte('fim', hoje()).order('inicio'),
   ]);
   const unid = (id) => estado.unidades.find(u => u.id === id)?.nome || '—';
   const espn = (id) => estado.especialidades.find(e => e.id === id)?.nome || '';
   $('.main', app).innerHTML = `
-    <div class="phead"><div><h1>Profissionais</h1><p>Quem já criou conta. Pendentes precisam ser liberados aqui.</p></div><button class="btn" id="conv">+ Convite</button></div>
-    <div class="card"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Nome</th><th>Perfil</th><th>Unidade</th><th>Especialidade</th><th></th></tr></thead><tbody>
+    <div class="phead"><div><h1>${souDirecao() ? 'Profissionais' : 'Equipe'}</h1><p>${souDirecao() ? 'Quem já criou conta. Pendentes precisam ser liberados aqui.' : 'Substituições da sua unidade.'}</p></div>${souDirecao() ? '<button class="btn" id="conv">+ Convite</button>' : ''}</div>
+    ${souDirecao() ? `<div class="card"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Nome</th><th>Perfil</th><th>Unidade</th><th>Especialidade</th><th></th></tr></thead><tbody>
     ${(profs || []).map(x => `<tr><td><b>${esc(x.nome)}</b><br><small class="muted">${esc(x.email)}</small></td><td>${esc(x.perfil?.nome)}</td><td>${esc(unid(x.unidade_id))}</td><td>${esc(espn(x.especialidade_id))}</td>
-      <td>${x.ativo ? '<span class="tag b">ativo</span>' : '<span class="tag w">pendente</span>'} <button class="btn ghost sm" data-ed="${x.id}">editar</button></td></tr>`).join('')}</tbody></table></div>
-    <h3 style="margin:22px 0 10px">Convites aguardando cadastro</h3>
-    <div class="card">${(conv || []).length ? '<dl class="dl">' + conv.map(c => `<dt>${esc(c.email)}</dt><dd>${esc(c.nome)} · ${esc(c.perfil_chave)} · ${esc(c.unidade_nome || '')} ${esc(c.especialidade_nome || '')}</dd>`).join('') + '</dl>' : '<p class="muted">Nenhum.</p>'}</div>`;
-  $('#conv', app).onclick = () => formConvite();
+      <td>${x.ativo ? '<span class="tag b">ativo</span>' : '<span class="tag w">pendente</span>'} <button class="btn ghost sm" data-ed="${x.id}">editar</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+
+    <div class="phead" style="margin-top:22px"><div><h3 style="margin:0">Substituições</h3><p class="muted" style="margin:2px 0 0;font-size:12.5px">Quem cobre quem, e até quando. O substituto passa a ver e registrar nos pacientes do titular, sem poder criar ou editar objetivo. O acesso expira sozinho.</p></div><button class="btn" id="novasub">+ Substituição</button></div>
+    <div class="card">${(subs || []).length ? '<dl class="dl">' + subs.map(s => `<dt>${esc(s.substituto?.nome || '')}</dt><dd>cobre <b>${esc(s.titular?.nome || '')}</b> · ${fmtData(s.inicio)} a ${fmtData(s.fim)}${s.motivo ? ' · ' + esc(s.motivo) : ''} <button class="btn ghost sm" data-cancsub="${s.id}">encerrar</button></dd>`).join('') + '</dl>' : '<p class="muted">Nenhuma substituição aberta.</p>'}</div>
+
+    ${souDirecao() ? `<h3 style="margin:22px 0 10px">Convites aguardando cadastro</h3>
+    <div class="card">${(conv || []).length ? '<dl class="dl">' + conv.map(c => `<dt>${esc(c.email)}</dt><dd>${esc(c.nome)} · ${esc(c.perfil_chave)} · ${esc(c.unidade_nome || '')} ${esc(c.especialidade_nome || '')}</dd>`).join('') + '</dl>' : '<p class="muted">Nenhum.</p>'}</div>` : ''}`;
+  const bc = $('#conv', app); if (bc) bc.onclick = () => formConvite();
+  $('#novasub', app).onclick = () => formSubstituicao(profs || []);
   app.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => formProfissional(profs.find(x => x.id === b.dataset.ed)));
+  app.querySelectorAll('[data-cancsub]').forEach(b => b.onclick = async () => {
+    const { error } = await sb.from('substituicao').update({ cancelado: true }).eq('id', b.dataset.cancsub);
+    if (error) return toast(traduzirErro(error.message), 6000);
+    toast('Substituição encerrada.'); render();
+  });
 };
-function selPerfil(v) { return estado.perfis.map(p => `<option value="${p.chave}" ${p.chave === v ? 'selected' : ''}>${esc(p.nome)}</option>`).join(''); }
+
+function formSubstituicao(profs) {
+  const ativos = profs.filter(p => p.ativo && p.id !== estado.eu.id);
+  const opc = (lista) => lista.map(p => `<option value="${p.id}">${esc(p.nome)}${p.perfil?.nome ? ' · ' + esc(p.perfil.nome) : ''}</option>`).join('');
+  const d = new Date(); const iso = (x) => x.toISOString().slice(0, 10);
+  modal(`<h3>Nova substituição</h3>
+    <p class="muted" style="margin:0 0 10px;font-size:13px">Quem cobre passa a ver e registrar nos pacientes de quem está sendo coberto, pelo período marcado. Não pode criar nem editar objetivo.</p>
+    <form class="form" id="fsub">
+      <div><label>Quem vai cobrir</label><select name="substituto_id" required><option value="">—</option>${opc([...ativos, estado.eu].filter(Boolean))}</select></div>
+      <div><label>Quem está sendo coberto</label><select name="titular_id" required><option value="">—</option>${opc(ativos)}</select></div>
+      <div class="row"><div><label>De</label><input name="inicio" type="date" required value="${iso(d)}"></div>
+        <div><label>Até</label><input name="fim" type="date" required value="${iso(d)}"></div></div>
+      <div><label>Motivo (opcional)</label><input name="motivo" placeholder="ex.: atestado, férias"></div>
+      <div class="acoes"><button type="button" class="btn ghost" data-fechar>Cancelar</button><button class="btn">Criar</button></div></form>`);
+  $('#fsub').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = Object.fromEntries(new FormData(ev.target));
+    if (f.substituto_id === f.titular_id) return toast('Não dá para alguém cobrir a si mesmo.', 5000);
+    if (f.fim < f.inicio) return toast('A data final não pode ser antes da inicial.', 5000);
+    const { error } = await sb.from('substituicao').insert({
+      substituto_id: f.substituto_id, titular_id: f.titular_id,
+      inicio: f.inicio, fim: f.fim, motivo: f.motivo || null, criado_por: estado.eu.id });
+    if (error) return toast(traduzirErro(error.message), 7000);
+    fecharModal(); toast('Substituição criada.'); render();
+  };
+}
+// recepção não entra no app (decisão da direção, 01/12/2026) — só aparece em cadastro antigo
+function selPerfil(v) { return estado.perfis.filter(p => p.chave !== 'recepcao' || p.chave === v).map(p => `<option value="${p.chave}" ${p.chave === v ? 'selected' : ''}>${esc(p.nome)}</option>`).join(''); }
 function selUnidade(v, porNome = false) { return '<option value="">—</option>' + estado.unidades.map(u => `<option value="${porNome ? esc(u.nome) : u.id}" ${(porNome ? u.nome : u.id) === v ? 'selected' : ''}>${esc(u.nome)}</option>`).join(''); }
 function selEsp(v, porNome = false) { return '<option value="">—</option>' + estado.especialidades.map(e => `<option value="${porNome ? esc(e.nome) : e.id}" ${(porNome ? e.nome : e.id) === v ? 'selected' : ''}>${esc(e.nome)}</option>`).join(''); }
 function formConvite() {
