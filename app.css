@@ -46,6 +46,13 @@
 .data3 select{flex:1 1 0;min-width:0}
 .data3 input{flex:1.2 1 0;min-width:0}
 
+/* campo de senha com o botão de ver o que está sendo digitado */
+.comolho{position:relative;display:block}
+.comolho input{width:100%;padding-right:86px}
+.olho{position:absolute;right:6px;top:50%;transform:translateY(-50%);padding:6px 9px;border-radius:7px;
+  font-size:12px;font-weight:600;color:var(--brand);background:transparent}
+.olho:hover{background:var(--brand-2)}
+
 .dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;font-size:13.5px}
 .dl dt{color:var(--ink3);font-weight:500}
 .dl dd{margin:0}
@@ -69,12 +76,33 @@
 .cat button small{display:block;color:var(--ink3)}
 
 .topbar{display:none}
+.topinfo{color:var(--ink3);font-size:11.5px;font-weight:500;text-align:right;max-width:40%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* barra de abas do celular: os atalhos principais sempre à mão, sem precisar abrir menu */
+.tabbar{display:none}
+
+/* nada deve empurrar a página para os lados */
+img,svg,pre,table,iframe{max-width:100%}
+
 @media(max-width:900px){
-  .topbar{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30}
+  .topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30}
   .side{display:none}
-  .side.aberto{display:flex;position:fixed;inset:0;z-index:35;padding-top:54px}
   .form .row{grid-template-columns:1fr}
-  .main{padding:16px 14px 70px}
+  .main{padding:16px 14px 90px}
+  .phead{flex-wrap:wrap;gap:10px}
+  /* lista de definições vira uma coluna: e-mail longo não estica mais a tela */
+  .dl{grid-template-columns:1fr;gap:0}
+  .dl dt{margin-top:10px}
+  .dl dd{margin:1px 0 0}
+  .tabbar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:36;background:#fff;
+    border-top:1px solid var(--line);justify-content:space-around;align-items:stretch;gap:2px;
+    padding:6px 4px;padding-bottom:calc(6px + env(safe-area-inset-bottom))}
+  .tabbar button{flex:1 1 0;min-width:0;padding:9px 2px;border-radius:9px;font-size:11.5px;
+    font-weight:600;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tabbar button.on{background:var(--brand-2);color:var(--brand-3)}
+  .modal{align-items:end;padding:0}
+  .modal .box{border-radius:14px 14px 0 0;max-height:94vh;padding-bottom:calc(20px + env(safe-area-inset-bottom))}
 }
 
 /* sessão */
