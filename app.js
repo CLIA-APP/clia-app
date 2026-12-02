@@ -8,7 +8,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CONFIG = {
   url: 'https://qojifretsdskzdpnuazy.supabase.co',
   chave: 'sb_publishable_u5pmUEjeIA1rnyQbYkW7KQ_3bLtWgKn',   // chave pública: segura no app
-  versao: '0.9.7',
+  versao: '0.9.8',
 };
 const sb = createClient(CONFIG.url, CONFIG.chave);
 
@@ -253,7 +253,7 @@ function shell(conteudo, ativo) {
   const eu = estado.eu;
   const item = (h, txt, on) => `<button class="${on ? 'on' : ''}" onclick="location.hash='#/${h}'">${txt}</button>`;
   return `
-  <div class="topbar">${marca(true)}<button class="btn ghost sm" onclick="document.querySelector('.side').classList.toggle('aberto')">Menu</button></div>
+  <div class="topbar">${marca(true)}<span class="topinfo">${esc(eu.unidade || 'Todas as unidades')}</span></div>
   <div class="shell">
     <aside class="side">
       ${marca(false)}
@@ -269,7 +269,14 @@ function shell(conteudo, ativo) {
       <div class="sidefoot">${esc(eu.unidade || 'Todas as unidades')}<br>v${CONFIG.versao} · ${online() ? 'online' : 'offline'}</div>
     </aside>
     <main class="main">${conteudo}</main>
-  </div>`;
+  </div>
+  <nav class="tabbar">
+    ${item('pacientes', 'Pacientes', ativo === 'pacientes')}
+    ${item('catalogo', 'Catálogo', ativo === 'catalogo')}
+    ${podeVerPainel() ? item('direcao', 'Painel', ativo === 'direcao') : ''}
+    ${souDirecao() || souOrientador() ? item('equipe', 'Equipe', ativo === 'equipe') : ''}
+    ${item('conta', 'Conta', ativo === 'conta')}
+  </nav>`;
 }
 
 // ----------------------------------------------------------------- login
@@ -282,7 +289,9 @@ function telaLogin(app, modo = 'entrar', msg = '') {
     <form class="form" id="f">
       ${modo === 'criar' ? '<div><label>Nome</label><input name="nome" required autocomplete="name"></div>' : ''}
       <div><label>E-mail</label><input name="email" type="email" required autocomplete="username"></div>
-      ${modo !== 'senha' ? '<div><label>Senha</label><input name="senha" type="password" required minlength="8" autocomplete="current-password"></div>' : ''}
+      ${modo !== 'senha' ? `<div><label>Senha</label><div class="comolho">
+        <input name="senha" type="password" required minlength="8" autocomplete="${modo === 'criar' ? 'new-password' : 'current-password'}">
+        <button type="button" class="olho" id="verSenha" aria-label="Mostrar senha">mostrar</button></div></div>` : ''}
       <button class="btn block" type="submit">${modo === 'entrar' ? 'Entrar' : modo === 'criar' ? 'Criar conta' : 'Enviar link'}</button>
     </form>
     <p style="margin-top:14px;font-size:13px;display:flex;gap:14px;justify-content:center">
@@ -291,6 +300,15 @@ function telaLogin(app, modo = 'entrar', msg = '') {
       ${modo !== 'senha' ? '<button class="link" data-m="senha">Esqueci a senha</button>' : ''}
     </p></div></div>`;
   app.querySelectorAll('[data-m]').forEach(b => b.onclick = () => telaLogin(app, b.dataset.m));
+  const olho = $('#verSenha', app);
+  if (olho) olho.onclick = () => {
+    const campo = olho.previousElementSibling;
+    const vendo = campo.type === 'text';
+    campo.type = vendo ? 'password' : 'text';
+    olho.textContent = vendo ? 'mostrar' : 'ocultar';
+    olho.setAttribute('aria-label', vendo ? 'Mostrar senha' : 'Ocultar senha');
+    campo.focus();
+  };
   $('#f', app).onsubmit = async (ev) => {
     ev.preventDefault();
     const f = Object.fromEntries(new FormData(ev.target));
@@ -1568,7 +1586,7 @@ rotas.equipe = async (app) => {
   const espn = (id) => estado.especialidades.find(e => e.id === id)?.nome || '';
   $('.main', app).innerHTML = `
     <div class="phead"><div><h1>${souDirecao() ? 'Profissionais' : 'Equipe'}</h1><p>${souDirecao() ? 'Quem já criou conta. Pendentes precisam ser liberados aqui.' : 'Substituições da sua unidade.'}</p></div>${souDirecao() ? '<button class="btn" id="conv">+ Convite</button>' : ''}</div>
-    ${souDirecao() ? `<div class="card"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Nome</th><th>Perfil</th><th>Unidade</th><th>Especialidade</th><th></th></tr></thead><tbody>
+    ${souDirecao() ? `<div class="card tabela"><table class="tb"><thead><tr><th>Nome</th><th>Perfil</th><th>Unidade</th><th>Especialidade</th><th></th></tr></thead><tbody>
     ${(profs || []).map(x => `<tr><td><b>${esc(x.nome)}</b><br><small class="muted">${esc(x.email)}</small></td><td>${esc(x.perfil?.nome)}</td><td>${esc(unid(x.unidade_id))}</td><td>${esc(espn(x.especialidade_id))}</td>
       <td>${x.ativo ? '<span class="tag b">ativo</span>' : '<span class="tag w">pendente</span>'} <button class="btn ghost sm" data-ed="${x.id}">editar</button></td></tr>`).join('')}</tbody></table></div>` : ''}
 
