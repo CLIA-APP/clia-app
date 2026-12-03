@@ -8,7 +8,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CONFIG = {
   url: 'https://qojifretsdskzdpnuazy.supabase.co',
   chave: 'sb_publishable_u5pmUEjeIA1rnyQbYkW7KQ_3bLtWgKn',   // chave pública: segura no app
-  versao: '0.9.8',
+  versao: '0.9.9',
 };
 const sb = createClient(CONFIG.url, CONFIG.chave);
 
@@ -329,6 +329,15 @@ function traduzirErro(m) {
   if (/Email not confirmed/i.test(m)) return 'E-mail ainda não confirmado. Veja sua caixa de entrada.';
   if (/already registered/i.test(m)) return 'Este e-mail já tem conta. Use "Entrar".';
   if (/Password should/i.test(m)) return 'A senha precisa ter pelo menos 8 caracteres.';
+  // mensagens da trava de cadastro de programa (vêm do banco sem acento)
+  if (/especialidade principal/i.test(m)) return 'Escolha a especialidade principal. Sem ela o programa nunca aparece nas sugestões.';
+  if (/area geral/i.test(m)) return 'Escolha a área geral. Sem ela o programa some das buscas por área.';
+  if (/Ligue o programa a avaliacao/i.test(m)) return 'Ligue o programa à avaliação: escolha o item do protocolo, ou pelo menos o protocolo e o marco.';
+  if (/Ja existe um programa ativo com esse nome/i.test(m)) {
+    const n = (m.match(/"([^"]+) —/) || [])[1];
+    return `Já existe um programa ativo com esse nome nessa especialidade. Diferencie o nome — por exemplo "${n || 'nome'} — objetos" ou "${n || 'nome'} — gestos".`;
+  }
+  if (/O programa precisa de um nome/i.test(m)) return 'O programa precisa de um nome.';
   return m;
 }
 function telaPendente(app, email, texto) {
@@ -1557,20 +1566,128 @@ async function corpoEvolucao(p, dias) {
 
 // ----------------------------------------------------------------- catálogo (consulta)
 rotas.catalogo = async (app) => {
-  app.innerHTML = shell(`<div class="phead"><div><h1>Catálogo de programas</h1><p>2.797 programas (CLIA + biblioteca ABA+). Busque pelo nome; para colocar na pasta de um paciente, use a subpasta dele.</p></div></div>
+  app.innerHTML = shell(`<div class="phead"><div><h1>Catálogo de programas</h1><p id="catn">Busque pelo nome; para colocar na pasta de um paciente, use a subpasta dele.</p></div>${possoCadastrar() ? '<button class="btn" id="novoprog">+ Novo programa</button>' : ''}</div>
     <div class="busca"><input id="qb" placeholder="Buscar…" autocomplete="off"><select id="esp"><option value="">Todas as especialidades</option>${estado.especialidades.map(e => `<option value="${e.id}">${esc(e.nome)}</option>`).join('')}</select></div>
     <div id="res" class="lista"></div>`, 'catalogo');
+  sb.from('programa').select('id', { count: 'exact', head: true }).eq('ativo', true).then(({ count }) => {
+    const el = $('#catn', app);
+    if (el && count) el.textContent = `${count.toLocaleString('pt-BR')} programas ativos. Busque pelo nome; para colocar na pasta de um paciente, use a subpasta dele.`;
+  });
   let t;
   const buscar = async () => {
     const q = $('#qb', app).value.trim(); if (q.length < 2) return;
     let c = sb.from('programa_completo').select('id,nome,especialidade_nome,area_nome,item_texto,objetivo').eq('ativo', true).ilike('nome', `%${q}%`).order('nome').limit(60);
     const e = $('#esp', app).value; if (e) c = c.eq('especialidade_id', e);
     const { data } = await c;
-    $('#res', app).innerHTML = (data || []).map(pr => `<div class="it" style="cursor:default"><div><b>${esc(pr.nome)}</b><small>${esc(pr.especialidade_nome || '')}${pr.area_nome ? ' · ' + esc(pr.area_nome) : ''}${pr.item_texto ? ' · avaliação: ' + esc(pr.item_texto.slice(0, 80)) : ''}</small>${pr.objetivo ? `<div class="muted" style="font-size:12.5px;margin-top:4px">${esc(pr.objetivo.slice(0, 200))}</div>` : ''}</div></div>`).join('') || '<p class="muted">Nada encontrado.</p>';
+    $('#res', app).innerHTML = (data || []).map(pr => `<div class="it" style="cursor:default"><div><b>${esc(pr.nome)}</b><small>${esc(pr.especialidade_nome || '')}${pr.area_nome ? ' · ' + esc(pr.area_nome) : ''}${pr.item_texto ? ' · avaliação: ' + esc(pr.item_texto.slice(0, 80)) : ''}</small>${pr.objetivo ? `<div class="muted" style="font-size:12.5px;margin-top:4px">${esc(pr.objetivo.slice(0, 200))}</div>` : ''}</div>${possoCadastrar() ? `<button class="btn ghost sm" data-edprog="${pr.id}">editar</button>` : ''}</div>`).join('') || '<p class="muted">Nada encontrado.</p>';
+    app.querySelectorAll('[data-edprog]').forEach(b => b.onclick = () => formPrograma(b.dataset.edprog));
   };
   $('#qb', app).oninput = () => { clearTimeout(t); t = setTimeout(buscar, 250); };
   $('#esp', app).onchange = buscar;
+  const bn = $('#novoprog', app); if (bn) bn.onclick = () => formPrograma(null);
 };
+
+// ----------------------------------------------------------------- cadastro de programa (a trava)
+// Programa novo só entra completo: especialidade, área geral, ligação com a avaliação e nome
+// que ainda não exista naquela especialidade. A regra de verdade está no banco (trigger
+// tg_trava_cadastro_programa), para valer também em importação; aqui a tela só adianta o aviso.
+async function carregarAreas() {
+  if (estado.areas?.length) return estado.areas;
+  const { data } = await sb.from('area_geral').select('codigo,nome').order('ordem');
+  estado.areas = data || []; return estado.areas;
+}
+async function carregarProtocolos() {
+  if (estado.protocolos?.length) return estado.protocolos;
+  const { data } = await sb.from('protocolo').select('id,nome').order('nome');
+  estado.protocolos = data || []; return estado.protocolos;
+}
+async function formPrograma(id) {
+  const [areas, protos] = await Promise.all([carregarAreas(), carregarProtocolos()]);
+  let pr = { nome: '', especialidade_id: estado.eu.especialidade_id || '', area_codigo: '', protocolo_id: '',
+             item_id: '', marco: '', tipo_registro_id: '', alvos_por_sessao: 1, tentativas_alvo: 3 };
+  let alvos = [];
+  if (id) {
+    const [{ data: p }, { data: a }] = await Promise.all([
+      sb.from('programa').select('*').eq('id', id).single(),
+      sb.from('programa_alvo').select('nome,ordem').eq('programa_id', id).eq('ativo', true).order('ordem'),
+    ]);
+    if (p) pr = p;
+    alvos = a || [];
+  }
+  const ta = (n, rot, v) => `<div><label>${rot}</label><textarea name="${n}" style="min-height:62px">${esc(v || '')}</textarea></div>`;
+  modal(`<h3>${id ? 'Editar programa' : 'Novo programa'}</h3>
+    <p class="muted" style="margin:0 0 10px;font-size:13px">${id ? 'Mudar o nome só é aceito se não existir outro programa ativo com esse nome na mesma especialidade.' : 'Os quatro primeiros campos são obrigatórios. Sem especialidade o programa nunca é sugerido; sem área some das buscas; sem ligação com a avaliação ele não aparece depois de uma avaliação; e o nome não pode repetir outro da mesma especialidade.'}</p>
+    <form class="form" id="fpr">
+      <div><label>Nome *</label><input name="nome" required value="${esc(pr.nome)}"></div>
+      <div class="row">
+        <div><label>Especialidade *</label><select name="especialidade_id" required>${selEsp(pr.especialidade_id)}</select></div>
+        <div><label>Área geral *</label><select name="area_codigo" required><option value="">—</option>${areas.map(a => `<option value="${esc(a.codigo)}" ${a.codigo === pr.area_codigo ? 'selected' : ''}>${esc(a.nome)}</option>`).join('')}</select></div>
+      </div>
+      <div class="row">
+        <div><label>Protocolo de avaliação *</label><select name="protocolo_id" id="selprot" required><option value="">—</option>${protos.map(p => `<option value="${p.id}" ${p.id === pr.protocolo_id ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</select></div>
+        <div><label>Item do protocolo</label><select name="item_id" id="selitem"><option value="">—</option></select></div>
+      </div>
+      <div><label>Marco (use se o item não estiver na lista)</label><input name="marco" value="${esc(pr.marco || '')}" placeholder="ex.: C2, H1, marco 15"></div>
+      <div class="row">
+        <div><label>Tipo de registro</label><select name="tipo_registro_id"><option value="">—</option>${estado.tipos.map(x => `<option value="${x.id}" ${x.id === pr.tipo_registro_id ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></div>
+        <div><label>Alvos por sessão</label><input name="alvos_por_sessao" type="number" min="1" value="${pr.alvos_por_sessao || 1}"></div>
+        <div><label>Tentativas por alvo</label><input name="tentativas_alvo" type="number" min="1" value="${pr.tentativas_alvo || 3}"></div>
+      </div>
+      ${ta('objetivo', 'Objetivo', pr.objetivo)}
+      ${ta('instrucao_sd', 'Instrução (SD)', pr.instrucao_sd)}
+      ${ta('procedimento_ensino', 'Procedimento de ensino', pr.procedimento_ensino)}
+      ${ta('passo_dica', 'Passo da dica', pr.passo_dica)}
+      ${ta('procedimento_correcao', 'Procedimento de correção', pr.procedimento_correcao)}
+      ${ta('criterio_aprendizado', 'Critério de aprendizagem', pr.criterio_aprendizado)}
+      ${ta('materiais', 'Materiais', pr.materiais)}
+      ${ta('observacoes', 'Observações', pr.observacoes)}
+      <div><label>Alvos (um por linha)</label><textarea name="alvos" style="min-height:90px">${esc(alvos.map(a => a.nome).join('\n'))}</textarea></div>
+      <div class="acoes"><button type="button" class="btn ghost" data-fechar>Cancelar</button><button class="btn">${id ? 'Salvar' : 'Criar programa'}</button></div>
+    </form>`);
+  const carregarItens = async () => {
+    const pid = $('#selprot').value, sel = $('#selitem');
+    if (!pid) { sel.innerHTML = '<option value="">—</option>'; return; }
+    sel.innerHTML = '<option value="">— carregando…</option>';
+    const { data } = await sb.from('protocolo_item').select('id,marco,numero_item,texto').eq('protocolo_id', pid).eq('ativo', true).order('marco').limit(900);
+    sel.innerHTML = '<option value="">— nenhum; vou informar o marco —</option>'
+      + (data || []).map(i => `<option value="${i.id}" ${i.id === pr.item_id ? 'selected' : ''}>${esc((i.marco || i.numero_item || '') + ' · ' + (i.texto || '').slice(0, 70))}</option>`).join('');
+  };
+  $('#selprot').onchange = carregarItens;
+  await carregarItens();
+  $('#fpr').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = Object.fromEntries(new FormData(ev.target));
+    if (!f.item_id && !f.marco.trim()) return toast('Escolha o item do protocolo ou escreva o marco.', 6000);
+    const linhas = f.alvos.split('\n').map(x => x.trim()).filter(Boolean);
+    const dados = {
+      nome: f.nome.trim(), especialidade_id: f.especialidade_id, area_codigo: f.area_codigo,
+      protocolo_id: f.protocolo_id || null, item_id: f.item_id || null, marco: f.marco.trim() || null,
+      tipo_registro_id: f.tipo_registro_id || null,
+      alvos_por_sessao: +f.alvos_por_sessao || 1, tentativas_alvo: +f.tentativas_alvo || 3,
+      objetivo: f.objetivo.trim() || null, instrucao_sd: f.instrucao_sd.trim() || null,
+      procedimento_ensino: f.procedimento_ensino.trim() || null, passo_dica: f.passo_dica.trim() || null,
+      procedimento_correcao: f.procedimento_correcao.trim() || null,
+      criterio_aprendizado: f.criterio_aprendizado.trim() || null,
+      materiais: f.materiais.trim() || null, observacoes: f.observacoes.trim() || null,
+    };
+    let pid = id;
+    if (id) {
+      const { error } = await sb.from('programa').update(dados).eq('id', id);
+      if (error) return toast(traduzirErro(error.message), 9000);
+    } else {
+      dados.id = uuid(); dados.origem = 'CLIA'; dados.ativo = true; dados.criado_por = estado.eu.id;
+      const { error } = await sb.from('programa').insert(dados);
+      if (error) return toast(traduzirErro(error.message), 9000);
+      pid = dados.id;
+    }
+    await sb.from('programa_alvo').delete().eq('programa_id', pid);
+    if (linhas.length) {
+      const { error } = await sb.from('programa_alvo').insert(linhas.map((nome, i) => ({ id: uuid(), programa_id: pid, ordem: i, nome, ativo: true })));
+      if (error) return toast(traduzirErro(error.message), 8000);
+    }
+    fecharModal(); toast(id ? 'Programa salvo.' : 'Programa criado.'); render();
+  };
+}
 
 // ----------------------------------------------------------------- direção: profissionais e convites
 rotas.equipe = async (app) => {
